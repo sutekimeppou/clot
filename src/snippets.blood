@@ -1,0 +1,99 @@
+/// The config format and trigger matching. Nothing here touches macOS.
+namespace clot
+
+/// Text is kept as UTF-16 because that's what macOS keyboard events carry.
+pub struct Snippet { pub trigger: Vec<u16>, pub backspaces: u64, pub text: Vec<u16> }
+
+@derive(Copy, Eq, Show)
+pub enum Input {
+    Unit(u16),
+    Backspace,
+    /// The cursor may have moved, so what was typed before no longer counts.
+    Reset,
+}
+
+/// `config.json`: each key in `snippets` is a trigger, and its value replaces it.
+@derive(std.Json)
+pub struct Config { pub start_at_login: bool = false, pub snippets: Map<str, str> }
+
+@derive(Copy)
+pub struct EmptyTrigger {}
+
+pub struct Matcher { snippets: Vec<Snippet>, typed: Vec<u16>, longest: u64 }
+
+pub fn to_utf16(s: str) -> Vec<u16> {
+    let units: Vec<u16> = []
+    for c in s.chars() {
+        if c < 0x10000 {
+            units.push(c.to_u16())
+        } else {
+            let rest = c - 0x10000
+            units.push((0xD800 + (rest >> 10)).to_u16())
+            units.push((0xDC00 + (rest & 0x3FF)).to_u16())
+        }
+    }
+    units
+}
+
+pub fn to_snippets(entries: Map<str, str>) -> Vec<Snippet> fails { EmptyTrigger } {
+    let snippets: Vec<Snippet> = []
+    for trigger in entries.keys_view() {
+        if trigger.is_empty() { fail EmptyTrigger {} }
+        let text = entries.get(trigger) ?? ""
+        let backspaces: u64 = 0
+        for _ in trigger.chars() { backspaces += 1 }
+        snippets.push(Snippet { trigger: to_utf16(trigger), backspaces, text: to_utf16(text) })
+    }
+    snippets
+}
+
+pub fn Matcher.new(move snippets: Vec<Snippet>) -> Matcher {
+    let longest: u64 = 0
+    for s in snippets { longest = std.num.max(longest, s.trigger.len()) }
+    Matcher { snippets: move snippets, typed: [], longest }
+}
+
+/// Takes one input and returns the index of the snippet it completes. The longest trigger wins.
+pub fn Matcher.feed(mut m: Matcher, input: Input) -> Option<u64> {
+    match input {
+        .Reset => { m.typed.clear(); return .None }
+        .Backspace => {
+            let last = m.typed.pop() ?? 0
+            if std.utf16.is_low_surrogate(last) { let _ = m.typed.pop() ?? 0 }
+            return .None
+        }
+        .Unit(u) => m.typed.push(u)
+    }
+    if m.typed.len() > m.longest { let _ = m.typed.remove(0) ?? 0 }
+
+    let best: Option<u64> = .None
+    let best_len: u64 = 0
+    for i in 0..m.snippets.len() {
+        let trigger = m.snippets[i].trigger.view_of()
+        if trigger.len() > best_len && ends_with(m.typed.view_of(), trigger) {
+            best = .Some(i)
+            best_len = trigger.len()
+        }
+    }
+    if best.is_some() { m.typed.clear() }
+    best
+}
+
+fn ends_with(units: [u16], tail: [u16]) -> bool {
+    if tail.len() > units.len() { return false }
+    let start = units.len() - tail.len()
+    for i in 0..tail.len() {
+        if units[start + i] != tail[i] { return false }
+    }
+    true
+}
+
+/// Where the piece of `text` starting at `start` ends: at a newline, after 20 units (macOS cuts
+/// longer events short), or one earlier if that would split a surrogate pair.
+pub fn chunk_end(text: [u16], start: u64) -> u64 {
+    let limit = std.num.min(start + 20, text.len())
+    for i in start..limit {
+        if text[i] == 10 { return i }
+    }
+    if limit < text.len() && std.utf16.is_high_surrogate(text[limit - 1]) { limit - 1 } else { limit }
+}

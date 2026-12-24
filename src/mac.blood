@@ -1,0 +1,147 @@
+/// The macOS side: watching the keyboard and typing.
+///
+/// The event callback only copies keystrokes into `Mailbox`. The main loop reads them when the
+/// callback has returned, on the same thread, so they never touch it at the same time.
+namespace clot
+
+/// Any CoreFoundation or CoreGraphics object.
+@derive(Copy) @repr(transparent)
+struct Raw { priv raw: u64 }
+
+extern service Mac {
+    fn trusted() -> bool = "AXIsProcessTrusted"
+    fn request_post() -> bool = "CGRequestPostEventAccess"
+    fn request_listen() -> bool = "CGRequestListenEventAccess"
+
+    @c_symbol("clot_on_event") fn callback() -> std.ffi.CFn<fn(Option<Raw>, u32, Raw, std.ffi.MutPtr<u64>) -> Option<Raw>>
+    fn tap_create(tap: u32, place: u32, options: u32, mask: u64, cb: std.ffi.CFn<fn(Option<Raw>, u32, Raw, std.ffi.MutPtr<u64>) -> Option<Raw>>, info: std.ffi.MutPtr<u64>) -> Option<Raw> = "CGEventTapCreate"
+    fn tap_enable(tap: Raw, on: bool) = "CGEventTapEnable"
+    fn port_source(alloc: Option<Raw>, port: Raw, order: i64) -> Option<Raw> = "CFMachPortCreateRunLoopSource"
+    fn current_loop() -> Raw = "CFRunLoopGetCurrent"
+    fn add_source(run_loop: Raw, source: Raw, mode: Raw) = "CFRunLoopAddSource"
+    fn run_loop(mode: Raw, seconds: f64, return_after_source: bool) -> i32 = "CFRunLoopRunInMode"
+    @c_symbol("kCFRunLoopDefaultMode") fn default_mode() -> std.ffi.Ptr<Raw>
+
+    fn key_event(source: Option<Raw>, key: u16, down: bool) -> Option<Raw> = "CGEventCreateKeyboardEvent"
+    fn get_field(event: Raw, field: u32) -> i64 = "CGEventGetIntegerValueField"
+    fn set_field(event: Raw, field: u32, value: i64) = "CGEventSetIntegerValueField"
+    fn get_flags(event: Raw) -> u64 = "CGEventGetFlags"
+    fn set_flags(event: Raw, flags: u64) = "CGEventSetFlags"
+    fn get_text(event: Raw, max: u64, mut len: u64, @ptr mut units: [u16]) = "CGEventKeyboardGetUnicodeString"
+    fn set_text(event: Raw, len: u64, @ptr units: [u16]) = "CGEventKeyboardSetUnicodeString"
+    fn post(tap: u32, event: Raw) = "CGEventPost"
+    fn release(event: Raw) = "CFRelease"
+
+    fn calloc(count: u64, size: u64) -> std.ffi.MutPtr<u64> = "calloc"
+    fn usleep(us: u32) -> i32 = "usleep"
+}
+
+const KEY_DOWN: u32 = 10
+/// Key down, plus left, right and other mouse button down.
+const EVENT_MASK: u64 = 0x200040A
+const FIELD_KEYCODE: u32 = 9
+const FIELD_USER_DATA: u32 = 42
+/// Marks the events clot sends ("clot" in ASCII), so it doesn't react to its own typing.
+const OURS: i64 = 0x636C6F74
+const COMMAND_OR_CONTROL: u64 = 0x140000
+const KEY_RETURN: u16 = 36
+const KEY_SPACE: u16 = 49
+const KEY_BACKSPACE: u16 = 51
+
+// The mailbox is an array of `u64`: the number of messages, then the messages. A message below
+// 0x10000 is a UTF-16 unit.
+const MAILBOX_SIZE: u64 = 256
+const MSG_BACKSPACE: u64 = 0x10000
+const MSG_RESET: u64 = 0x10001
+const MSG_TAP_OFF: u64 = 0x10002
+
+fn send(box: std.ffi.MutPtr<u64>, msg: u64) needs { std.Unsafe } {
+    let n = box.read()
+    if n + 1 >= MAILBOX_SIZE { return }
+    box.write_at(n + 1, msg)
+    box.write(n + 1)
+}
+
+@c_fn("clot_on_event")
+fn on_event(_proxy: Option<Raw>, kind: u32, event: Raw, box: std.ffi.MutPtr<u64>) -> Option<Raw> {
+    provide { std.Unsafe, Mac } {
+        // macOS turns a tap off if it's too slow, and sends one of these instead of an event.
+        if kind >= 0xFFFFFFFE {
+            send(box, MSG_TAP_OFF)
+        } else if Mac.get_field(event, FIELD_USER_DATA) != OURS {
+            if kind == KEY_DOWN { on_key(event, box) } else { send(box, MSG_RESET) }
+        }
+    }
+    .Some(event)
+}
+
+fn on_key(event: Raw, box: std.ffi.MutPtr<u64>) needs { std.Unsafe, Mac } {
+    let key = Mac.get_field(event, FIELD_KEYCODE)
+    if Mac.get_flags(event) & COMMAND_OR_CONTROL != 0 { send(box, MSG_RESET); return }
+    if key == KEY_BACKSPACE.to_i64() { send(box, MSG_BACKSPACE); return }
+    let units: [u16; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let len: u64 = 0
+    Mac.get_text(event, 8, mut len, mut units)
+    for i in 0..std.num.min(len, 8) {
+        let u = units[i]
+        // Return, Tab and Escape are control characters. Arrows and F-keys are 0xF700 and up.
+        let moves = u < 32 || u == 127 || (u >= 0xF700 && u <= 0xF8FF)
+        send(box, if moves { MSG_RESET } else { u.to_u64() })
+    }
+}
+
+fn post(key: u16, units: [u16]) needs { Mac } {
+    for down in [true, false] {
+        let .Some(event) = Mac.key_event(.None, key, down) else { return }
+        Mac.set_field(event, FIELD_USER_DATA, OURS)
+        // Otherwise a Shift that's still held from typing the trigger would apply here too.
+        Mac.set_flags(event, 0)
+        if units.len() > 0 { Mac.set_text(event, units.len(), units) }
+        Mac.post(0, event)
+        Mac.release(event)
+    }
+}
+
+/// Sends everything without pausing, so apps can handle it all before they next redraw.
+fn expand(s: Snippet) needs { Mac } {
+    for _ in 0..s.backspaces { post(KEY_BACKSPACE, []) }
+    let text = s.text.view_of()
+    let at: u64 = 0
+    while at < text.len() {
+        if text[at] == 10 {
+            post(KEY_RETURN, [])
+            at += 1
+        } else {
+            let end = chunk_end(text, at)
+            post(KEY_SPACE, text[at..end])
+            at = end
+        }
+    }
+}
+
+@derive(Copy)
+pub struct NoTap {}
+
+/// Expands snippets until the process is killed. Returns only if it can't start.
+pub fn watch(move m: Matcher) needs { std.Unsafe, Mac } fails { NoTap } {
+    let box = Mac.calloc(MAILBOX_SIZE, 8)
+    // Session tap, placed last, listen only.
+    let .Some(tap) = Mac.tap_create(1, 1, 1, EVENT_MASK, Mac.callback(), box) else {
+        let _ = Mac.request_listen()
+        fail NoTap {}
+    }
+    let .Some(source) = Mac.port_source(.None, tap, 0) else { fail NoTap {} }
+    let mode = Mac.default_mode().read()
+    Mac.add_source(Mac.current_loop(), source, mode)
+    while true {
+        let _ = Mac.run_loop(mode, 3600.0, true)
+        let count = box.read()
+        for i in 0..count {
+            let msg = box.read_at(i + 1)
+            if msg == MSG_TAP_OFF { Mac.tap_enable(tap, true) }
+            let input: Input = if msg < 0x10000 { .Unit(msg.to_u16()) } else if msg == MSG_BACKSPACE { .Backspace } else { .Reset }
+            if m.feed(input) is .Some(n) { expand(m.snippets[n]) }
+        }
+        box.write(0)
+    }
+}

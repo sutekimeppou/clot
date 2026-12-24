@@ -1,0 +1,18 @@
+Package {
+    name: "clot"
+    version: "0.1.0"
+    entry: "clot.main"
+    toolchain: "0.0.20"
+    ffi: Ffi {
+        symbols: [
+            "AX*",
+            "CF*",
+            "CG*",
+            "kCFRunLoopDefaultMode",
+            "calloc",
+            "clot_on_event",
+            "usleep",
+        ]
+        macos: Link { frameworks: ["ApplicationServices", "CoreFoundation"] }
+    }
+}

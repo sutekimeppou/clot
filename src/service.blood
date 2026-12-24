@@ -1,0 +1,83 @@
+/// Runs clot in the background with launchd, macOS's service manager.
+namespace clot
+
+const LABEL: str = "local.clot"
+
+pub struct LaunchFailed { pub why: str }
+
+struct Paths { state: str, log: str, session: str, login: str }
+
+fn paths() -> Paths needs { std.sys.Env } {
+    let state = std.path.join(std.sys.state_dir() ?? "/tmp", "clot")
+    let home = std.sys.home_dir() ?? "/"
+    Paths {
+        log: std.path.join(state, "clot.log")
+        session: std.path.join(state, "clot.plist")
+        // launchd starts everything in this folder at login.
+        login: std.path.join(home, "Library/LaunchAgents/$LABEL.plist")
+        state: move state
+    }
+}
+
+fn plist(program: str, config: str, log: str) -> str {
+    let args = [xml(program), "run", xml(config)]
+    let items = [ "<string>$a</string>" for a in args ]
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0"><dict>
+    <key>Label</key><string>$LABEL</string>
+    <key>ProgramArguments</key><array>${std.text.join(items, "")}</array>
+    <key>RunAtLoad</key><true/>
+    <key>ProcessType</key><string>Interactive</string>
+    <key>StandardErrorPath</key><string>${xml(log)}</string>
+    </dict></plist>
+    """
+}
+
+fn xml(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+fn launchctl(args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/launchctl")
+    cmd.args = args.clone()
+    std.sys.Process.run_status(cmd)?
+}
+
+fn domain() -> str { "gui/${std.os.current_euid() ?? 0}" }
+
+/// Starts clot, or restarts it, and returns the first thing it logs. Also turns starting at login
+/// on or off.
+pub fn start(config: str, at_login: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, Mac } fails { std.sys.IoError, LaunchFailed } {
+    let p = paths()
+    let file = if at_login { p.login.clone() } else { p.session.clone() }
+    if !at_login && std.sys.Fs.exists(p.login)? { std.sys.Fs.remove(p.login)? }
+    std.sys.Fs.make_dir_all(p.state)?
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
+    std.sys.write_text(file, plist(std.sys.Process.self_path()?, config, p.log))?
+    let _ = stop()?
+    std.sys.write_text(p.log, "")?
+    let out = launchctl(["bootstrap", domain(), file.clone()])?
+    if !(out.status is .Code(0)) { fail LaunchFailed { why: out.stderr.trim() } }
+    for _ in 0..30 {
+        let _ = Mac.usleep(100000)
+        let log = std.sys.Fs.read_text(p.log) ?? ""
+        if log.ends_with("\n") { return log }
+    }
+    fail LaunchFailed { why: "it didn't start within 3 seconds. See ${p.log}" }
+}
+
+/// Returns whether it was running.
+pub fn stop() -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    launchctl(["bootout", "--wait", "${domain()}/$LABEL"])?.status is .Code(0)
+}
+
+/// Waits until clot is allowed to use the keyboard, then runs a new copy and stays with it. macOS
+/// doesn't tell a running process that it was allowed, so only a new one can find out.
+pub fn run_when_allowed(config: str) needs { std.sys.Process, Mac } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    cmd.args = ["allowed"]
+    while !(std.sys.Process.run_status(cmd)?.status is .Code(0)) { let _ = Mac.usleep(1000000) }
+    cmd.args = ["run", config.clone()]
+    cmd.stderr = .Inherit
+    let _ = std.sys.Process.run_status(cmd)?
+}
