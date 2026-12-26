@@ -12,9 +12,24 @@ pub enum Input {
     Reset,
 }
 
-/// `config.json`: each key in `snippets` is a trigger, and its value replaces it.
+/// `config.json`: each key in `snippets` is a trigger, and its value replaces it. A
+/// `config.local.json` beside it holds overrides.
 @derive(std.Json)
+pub struct ConfigFile {
+    @std.Json(default: true) pub start_at_login: Option<bool>
+    @std.Json(default: true) pub snippets: Map<str, str>
+}
+
 pub struct Config { pub start_at_login: bool = false, pub snippets: Map<str, str> }
+
+pub fn Config.layered(move base: ConfigFile, move local: ConfigFile) -> Config {
+    let start_at_login = local.start_at_login ?? (base.start_at_login ?? false)
+    let snippets = base.snippets
+    local.snippets.for_each { trigger, text =>
+        snippets.insert(trigger.clone(), text.clone())
+    }
+    Config { start_at_login, snippets: move snippets }
+}
 
 @derive(Copy)
 pub struct EmptyTrigger {}

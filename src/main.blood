@@ -7,6 +7,7 @@ const USAGE: str = """
     clot run          run in this terminal
 
     To start at login, set "start_at_login" to true in config.json and run clot start.
+    Put overrides in config.local.json beside config.json.
     """
 
 pub fn main() -> u8 {
@@ -60,14 +61,29 @@ fn config_path() -> str needs { std.sys.Env } {
     std.path.join(std.sys.config_dir() ?? "/", "clot/config.json")
 }
 
+/// Reads `config.json` and layers `config.local.json` beside it over it.
 fn load(path: str) -> Config needs { std.sys.Fs } fails { BadConfig } {
+    let local_path = std.path.join(std.path.parent(path) ?? ".", "config.local.json")
+    if !is_file(path) && !is_file(local_path) {
+        fail BadConfig { why: "can't read $path. Create it with something like { \"snippets\": { \":hi\": \"Hello!\" } }" }
+    }
+    Config.layered(read_config(path)?, read_config(local_path)?)
+}
+
+/// Reads one config file, giving an empty layer without one.
+fn read_config(path: str) -> ConfigFile needs { std.sys.Fs } fails { BadConfig } {
+    if !is_file(path) { return ConfigFile { start_at_login: .None, snippets: Map.new<str, str>() } }
     let json = try { std.sys.Fs.read_text(path)? } catch {
-        std.sys.IoError { .. } => fail BadConfig { why: "can't read $path. Create it with something like { \"snippets\": { \":hi\": \"Hello!\" } }" }
+        std.sys.IoError { kind, .. } => fail BadConfig { why: "$path: ${kind.message()}" }
         std.Malformed { .. } => fail BadConfig { why: "$path isn't valid UTF-8" }
     }
-    try { std.json.decode<Config>(json)? } catch {
+    try { std.json.decode<ConfigFile>(json)? } catch {
         std.json.Bad { at, expected, .. } => fail BadConfig { why: "$path, line ${line_at(json, at)}: expected $expected" }
     }
+}
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
 }
 
 fn snippets_in(config: Config, path: str) -> Vec<Snippet> fails { BadConfig } {

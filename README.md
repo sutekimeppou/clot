@@ -4,7 +4,7 @@
 
 ## Make it yours
 
-Save this as `~/.config/clot/config.json`, and run `clot start` to apply changes:
+Save this as `~/.config/clot/config.json`, or put overrides in `config.local.json` beside it, and run `clot start` to apply changes:
 
 ```json
 {
