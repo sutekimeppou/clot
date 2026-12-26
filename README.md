@@ -23,7 +23,7 @@ Save this as `~/.config/clot/config.json`, or put overrides in `config.local.jso
 }
 ```
 
-A new line (`\n`) presses Return, which sends the message in most chat apps.
+A new line (`\n`) presses Shift+Return, so most chat apps start a new line instead of sending the message.
 
 ### <img src=".github/readme/license.png" alt="License" height="48">
 

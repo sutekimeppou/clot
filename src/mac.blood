@@ -44,6 +44,7 @@ const FIELD_USER_DATA: u32 = 42
 /// Marks the events clot sends ("clot" in ASCII), so it doesn't react to its own typing.
 const OURS: i64 = 0x636C6F74
 const COMMAND_OR_CONTROL: u64 = 0x140000
+const SHIFT: u64 = 0x20000
 const KEY_RETURN: u16 = 36
 const KEY_SPACE: u16 = 49
 const KEY_BACKSPACE: u16 = 51
@@ -90,12 +91,12 @@ fn on_key(event: Raw, box: std.ffi.MutPtr<u64>) needs { std.Unsafe, Mac } {
     }
 }
 
-fn post(key: u16, units: [u16]) needs { Mac } {
+fn post(key: u16, flags: u64, units: [u16]) needs { Mac } {
     for down in [true, false] {
         let .Some(event) = Mac.key_event(.None, key, down) else { return }
         Mac.set_field(event, FIELD_USER_DATA, OURS)
         // Otherwise a Shift that's still held from typing the trigger would apply here too.
-        Mac.set_flags(event, 0)
+        Mac.set_flags(event, flags)
         if units.len() > 0 { Mac.set_text(event, units.len(), units) }
         Mac.post(0, event)
         Mac.release(event)
@@ -104,16 +105,17 @@ fn post(key: u16, units: [u16]) needs { Mac } {
 
 /// Sends everything without pausing, so apps can handle it all before they next redraw.
 fn expand(s: Snippet) needs { Mac } {
-    for _ in 0..s.backspaces { post(KEY_BACKSPACE, []) }
+    for _ in 0..s.backspaces { post(KEY_BACKSPACE, 0, []) }
     let text = s.text.view_of()
     let at: u64 = 0
     while at < text.len() {
         if text[at] == 10 {
-            post(KEY_RETURN, [])
+            // Return alone sends the message in most chat apps.
+            post(KEY_RETURN, SHIFT, [])
             at += 1
         } else {
             let end = chunk_end(text, at)
-            post(KEY_SPACE, text[at..end])
+            post(KEY_SPACE, 0, text[at..end])
             at = end
         }
     }
