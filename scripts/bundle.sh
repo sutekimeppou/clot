@@ -48,10 +48,11 @@ requirement() { codesign -d -r- "$1" 2>/dev/null | sed -n 's/^.*designated => //
 app=dist/Clot.app
 bin="$app/Contents/MacOS/clot"
 before=$(requirement "$app" || true)
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 blood build -o dist/clot.new
 mv -f dist/clot.new "$bin"
 cp packaging/Info.plist "$app/Contents/Info.plist"
+cp packaging/Clot.icns "$app/Contents/Resources/"
 codesign --force --sign "$identity" --keychain "$keychain" "$app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
 

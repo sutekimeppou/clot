@@ -3,6 +3,7 @@
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>local.clot</string>
 <key>CFBundleName</key><string>Clot</string>
+<key>CFBundleIconFile</key><string>Clot</string>
 <key>CFBundleExecutable</key><string>clot</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
